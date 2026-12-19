@@ -1,4 +1,4 @@
-/* Carnet Diabète — carnet de repas (photos, glucides), poids et habitudes. Tout reste sur l'appareil (IndexedDB). */
+/* Carnet Diabète — carnet de repas (photos, glucides), poids et habitudes. Données dans IndexedDB sur l'appareil ; synchro facultative dans sync.js. */
 (function () {
   'use strict';
   const $ = (s, r) => (r || document).querySelector(s);
@@ -23,7 +23,7 @@
   /* ---------- base de données locale ---------- */
   const STORES = ['meals', 'weights', 'habits', 'checks', 'photos'];
   const DB = {
-    db: null, mem: {},
+    db: null, mem: {}, onChange: null, quiet: false,
     open() {
       return new Promise((res) => {
         try {
@@ -45,12 +45,14 @@
     },
     put(s, v) {
       const key = v.id || v.k;
-      if (!this.db) { (this.mem[s] = this.mem[s] || {})[key] = v; return Promise.resolve(); }
-      return new Promise((res, rej) => { const t = this.db.transaction(s, 'readwrite'); t.objectStore(s).put(v); t.oncomplete = () => res(); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error); });
+      const fin = () => { if (this.onChange && !this.quiet) this.onChange(s, key, false); };
+      if (!this.db) { (this.mem[s] = this.mem[s] || {})[key] = v; fin(); return Promise.resolve(); }
+      return new Promise((res, rej) => { const t = this.db.transaction(s, 'readwrite'); t.objectStore(s).put(v); t.oncomplete = () => { fin(); res(); }; t.onerror = () => rej(t.error); t.onabort = () => rej(t.error); });
     },
     del(s, k) {
-      if (!this.db) { if (this.mem[s]) delete this.mem[s][k]; return Promise.resolve(); }
-      return new Promise((res) => { const t = this.db.transaction(s, 'readwrite'); t.objectStore(s).delete(k); t.oncomplete = () => res(); t.onerror = () => res(); });
+      const fin = () => { if (this.onChange && !this.quiet) this.onChange(s, k, true); };
+      if (!this.db) { if (this.mem[s]) delete this.mem[s][k]; fin(); return Promise.resolve(); }
+      return new Promise((res) => { const t = this.db.transaction(s, 'readwrite'); t.objectStore(s).delete(k); t.oncomplete = () => { fin(); res(); }; t.onerror = () => res(); });
     },
     clear(s) {
       if (!this.db) { this.mem[s] = {}; return Promise.resolve(); }
@@ -294,7 +296,8 @@
     return '<div class="title"><h2>Bilan et réglages</h2></div>' +
       '<div class="panel"><h2>Glucides, 7 derniers jours</h2>' + barChart(vals, days.map((d) => JOURS1[parseD(d).getDay()]), '#ff6b4a') + '<p class="muted">Moyenne les jours notés : <b>' + fmt(avg, 0) + ' g</b> par jour</p></div>' +
       '<div class="panel"><h2>Estimation par photo (facultatif)</h2><p class="muted">Avec une clé gratuite Google Gemini, le bouton « Estimer avec la photo » propose les aliments et les glucides. C\'est une aide : toujours vérifier.</p><div class="sheetform" style="display:grid;gap:8px;margin-top:8px"><input id="keyIn" type="password" placeholder="' + (shared ? 'Clé déjà trouvée sur cet appareil' : 'Colle ta clé Gemini ici') + '" value="' + esc(key) + '" style="border:2px solid var(--line);border-radius:12px;padding:9px 12px;width:100%"><div class="btns"><button class="btn small teal" data-act="saveKey">Enregistrer la clé</button><a class="btn small ghost" style="text-decoration:none" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Obtenir une clé gratuite</a></div></div></div>' +
-      '<div class="panel"><h2>Mes données</h2><p class="muted">Tout est gardé sur ce téléphone. Fais une sauvegarde de temps en temps.</p><div class="btns" style="margin-top:8px"><button class="btn small teal" data-act="exportCsv">📄 Repas en CSV (tableur)</button><button class="btn small" data-act="exportJson">💾 Sauvegarde complète</button><button class="btn small ghost" data-act="importJson">📥 Restaurer</button></div><input type="file" id="importFile" accept="application/json,.json" hidden></div>' +
+      (window.CarnetSync ? window.CarnetSync.panel() : '') +
+      '<div class="panel"><h2>Mes données</h2><p class="muted">Les données sont gardées sur cet appareil (et en ligne si tu actives la synchronisation). Fais une sauvegarde de temps en temps.</p><div class="btns" style="margin-top:8px"><button class="btn small teal" data-act="exportCsv">📄 Repas en CSV (tableur)</button><button class="btn small" data-act="exportJson">💾 Sauvegarde complète</button><button class="btn small ghost" data-act="importJson">📥 Restaurer</button></div><input type="file" id="importFile" accept="application/json,.json" hidden></div>' +
       installBtns() +
       '<div class="panel"><h2>À savoir</h2><p class="muted">Ce carnet n\'est pas un dispositif médical : il ne calcule aucune dose d\'insuline. Les glucides sont des estimations (tables moyennes, photo) à confirmer avec les emballages et ton équipe soignante. Tes mesures de glycémie en temps réel restent dans FreeStyle LibreLink.</p></div>' +
       '<button class="btn danger small" data-act="wipe" style="align-self:flex-start">🗑️ Tout effacer</button>';
@@ -488,7 +491,8 @@
     } catch (e) { toast('Fichier non reconnu'); }
   }
   async function wipe() {
-    if (!confirm('Tout effacer (repas, poids, habitudes) ? Cette action est définitive.')) return;
+    if (!confirm('Tout effacer (repas, poids, habitudes) ? Si la synchronisation est active, cela efface aussi sur tes autres appareils. Cette action est définitive.')) return;
+    if (window.CarnetSync) await window.CarnetSync.beforeWipe();
     for (const s of STORES) await DB.clear(s);
     S.meals = []; S.weights = []; S.habits = []; S.checks = {}; LS('carnetdiab.init', '1'); render(); toast('Données effacées');
   }
@@ -513,10 +517,11 @@
     else if (a === 'importJson') $('#importFile').click();
     else if (a === 'saveKey') { const v = $('#keyIn').value.trim(); LS('carnetdiab.key', v || null); toast(v ? 'Clé enregistrée' : 'Clé retirée'); }
     else if (a === 'wipe') wipe();
+    else if (a.startsWith('sync') && window.CarnetSync) window.CarnetSync.act(a);
   });
   document.addEventListener('change', (e) => { if (e.target.id === 'importFile' && e.target.files[0]) { importJson(e.target.files[0]); e.target.value = ''; } });
 
   if ('serviceWorker' in navigator) window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(() => {}); });
-  load().then(render);
-  window.__carnet = { S, DB }; // utile pour les tests
+  const ready = load().then(render);
+  window.__carnet = { S, DB, render, esc, ready }; // utile pour les tests
 })();
