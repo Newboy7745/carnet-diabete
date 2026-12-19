@@ -5,10 +5,14 @@
   'use strict';
   const C = window.__carnet; if (!C) return;
   const { S, DB } = C;
-  const CONFIG = {
-    apiKey: 'AIzaSyDlyQZ-O5Xuko-jtIvhJSzlncg1eL9Icdg', authDomain: 'sj-family-dd337.firebaseapp.com', projectId: 'sj-family-dd337',
-    storageBucket: 'sj-family-dd337.firebasestorage.app', messagingSenderId: '738819968953', appId: '1:738819968953:web:0f33908b97092bee20b068',
-  };
+  // Configuration du projet Firebase propre au carnet : collée par Khalid dans l'application (aucun lien avec SJ Family).
+  const CFG_KEY = 'carnetdiab.fbconfig';
+  const CFG_FIELDS = ['apiKey', 'authDomain', 'projectId', 'storageBucket', 'messagingSenderId', 'appId'];
+  const getCfg = () => { try { const c = JSON.parse(LS(CFG_KEY) || 'null'); return c && c.apiKey && c.projectId ? c : null; } catch (e) { return null; } };
+  function parseCfg(txt) {
+    const c = {}; CFG_FIELDS.forEach((f) => { const m = new RegExp('["\']?' + f + '["\']?\\s*:\\s*["\']([^"\']+)["\']').exec(txt || ''); if (m) c[f] = m[1].trim(); });
+    return c.apiKey && c.projectId && c.appId ? c : null;
+  }
   const SDK = 'https://www.gstatic.com/firebasejs/10.12.0';
   const KEY = 'carnetdiab.sync.v1';
   const STORES = ['meals', 'weights', 'habits', 'checks', 'photos'];
@@ -59,8 +63,8 @@
   async function ensureFb() {
     if (fb) return fb;
     const [app, A, F] = await Promise.all([import(SDK + '/firebase-app.js'), import(SDK + '/firebase-auth.js'), import(SDK + '/firebase-firestore.js')]);
-    // nom d'application distinct : la connexion de ce carnet reste indépendante de SJ Family
-    const a = app.initializeApp(CONFIG, 'carnet');
+    const cfg = getCfg(); if (!cfg) throw new Error('config');
+    const a = app.initializeApp(cfg, 'carnet');
     fb = { auth: A.getAuth(a), db: F.getFirestore(a), A, F };
     A.onAuthStateChanged(fb.auth, onAuth);
     return fb;
@@ -176,7 +180,8 @@
   const withTimeout = (p, ms) => Promise.race([p, new Promise((_, r) => setTimeout(() => r(new Error('délai dépassé')), ms))]);
   function errText(e) {
     const c = String((e && e.code) || ''); const m = String((e && e.message) || e || '');
-    if (c.includes('permission-denied')) return '⚠️ Accès refusé par la base : les règles de sécurité du carnet ne sont pas encore publiées (voir REGLES-FIRESTORE dans le dépôt).';
+    if (c.includes('permission-denied')) return '⚠️ Accès refusé par la base : les règles de sécurité du carnet ne sont pas encore publiées (voir GUIDE-SYNCHRO.md dans le dépôt).';
+    if (c.includes('failed-precondition') || c.includes('not-found')) return '⚠️ La base Firestore n\'est pas créée dans ton projet Firebase (Firestore Database → Créer une base).';
     if (c.includes('unavailable') || /network|offline|délai/i.test(m)) return 'Pas de connexion pour l\'instant : réessai automatique.';
     return 'Erreur de synchro : ' + m;
   }
@@ -186,6 +191,8 @@
     if (/wrong-password|invalid-credential|user-not-found/.test(c)) return 'E-mail ou mot de passe incorrect (ou pas encore de compte : touche « Créer le compte »).';
     if (/email-already-in-use/.test(c)) return 'Un compte existe déjà avec cet e-mail : touche « Se connecter ».';
     if (/weak-password/.test(c)) return 'Mot de passe trop court (6 caractères minimum).';
+    if (/operation-not-allowed|configuration-not-found/.test(c)) return 'La connexion par e-mail n\'est pas activée dans ton projet Firebase (Authentication → Sign-in method → E-mail/Mot de passe).';
+    if (/api-key|invalid-api/.test(c)) return 'Configuration Firebase incorrecte : recolle-la (Changer de projet Firebase).';
     if (/too-many-requests/.test(c)) return 'Trop d\'essais, patiente quelques minutes.';
     if (/network/.test(c)) return 'Pas de connexion internet.';
     return 'Connexion impossible : ' + (e && e.message || e);
@@ -193,6 +200,11 @@
 
   /* ---------- écran « Synchronisation » (dans Plus) ---------- */
   function panel() {
+    if (!getCfg()) {
+      return '<div class="panel"><h2>☁️ Synchroniser mes appareils</h2><p class="muted">Pour synchroniser, le carnet utilise <b>son propre projet Firebase</b> (gratuit, séparé de tes autres applis). Une fois ton projet créé dans la console Firebase, colle ici la configuration de l\'application web (le bloc qui contient apiKey, projectId, appId…). Le guide est dans le fichier GUIDE-SYNCHRO.md du dépôt.</p>' +
+        '<div class="sheetform" style="display:grid;gap:8px;margin-top:8px"><textarea id="syncCfg" rows="5" placeholder="const firebaseConfig = { apiKey: &quot;…&quot;, … };" style="border:2px solid var(--line);border-radius:12px;padding:9px 12px;width:100%;font-family:monospace;font-size:13px"></textarea>' +
+        '<div id="syncStatus" class="msg ko"' + (formMsg ? '' : ' hidden') + '>' + esc(formMsg) + '</div><div class="btns"><button class="btn small teal" data-act="syncCfg">Enregistrer la configuration</button></div></div></div>';
+    }
     const warn = '<p class="muted">Quand la synchronisation est active, tes repas, ton poids, tes habitudes et tes photos sont <b>enregistrés en ligne</b> (Google Firebase), dans un espace privé lié à ton compte. Sans compte, tout reste sur cet appareil.</p>';
     if (phase === 'in' && user) {
       return '<div class="panel"><h2>☁️ Synchronisation</h2><p class="muted">Connecté : <b>' + esc(user.email || st.email || '') + '</b></p>' +
@@ -204,7 +216,7 @@
       '<div class="sheetform" style="display:grid;gap:8px;margin-top:8px"><input id="syncEmail" type="email" autocomplete="username" placeholder="Adresse e-mail" value="' + esc(st.email || '') + '" style="border:2px solid var(--line);border-radius:12px;padding:9px 12px;width:100%">' +
       '<input id="syncPw" type="password" autocomplete="current-password" placeholder="Mot de passe (6 caractères minimum)" style="border:2px solid var(--line);border-radius:12px;padding:9px 12px;width:100%">' +
       '<div id="syncStatus" class="msg ko"' + (formMsg ? '' : ' hidden') + '>' + esc(formMsg) + '</div>' +
-      '<div class="btns"><button class="btn small teal" data-act="syncIn">Se connecter</button><button class="btn small" data-act="syncUp">Créer le compte</button></div></div></div>';
+      '<div class="btns"><button class="btn small teal" data-act="syncIn">Se connecter</button><button class="btn small" data-act="syncUp">Créer le compte</button><button class="btn small ghost" data-act="syncCfgReset">Changer de projet Firebase</button></div></div></div>';
   }
 
   async function login(create) {
@@ -230,6 +242,12 @@
     if (a === 'syncIn') login(false);
     else if (a === 'syncUp') login(true);
     else if (a === 'syncOut') out();
+    else if (a === 'syncCfg') {
+      const c = parseCfg((document.getElementById('syncCfg') || {}).value);
+      if (!c) { formMsg = 'Configuration non reconnue : copie tout le bloc donné par Firebase (apiKey, projectId, appId…).'; const el = document.getElementById('syncStatus'); if (el) { el.textContent = formMsg; el.hidden = false; } return; }
+      LS(CFG_KEY, JSON.stringify(c)); formMsg = ''; C.render();
+    }
+    else if (a === 'syncCfgReset') { if (confirm('Changer de projet Firebase ? Tes données restent sur cet appareil.')) { LS(CFG_KEY, null); fb = null; st.uid = null; st.stamps = {}; st.dirty = {}; st.since = 0; st.scanned = false; st.deduped = false; st.tracking = false; save(); C.render(); } }
     else if (a === 'syncNow') { setStatus('Synchronisation…'); if (user) { listen(); } schedulePush(0); }
   }
 
@@ -246,6 +264,6 @@
   setInterval(() => { if (user && Object.keys(st.dirty).length) schedulePush(0); }, 45000);
 
   window.CarnetSync = { panel, act, beforeWipe, _st: () => st };
-  if (st.uid) { ensureFb().then(() => { /* onAuth rétablit la session */ setTimeout(() => { if (phase === 'checking' && !user) { phase = 'out'; rerender(); } }, 8000); }).catch(() => { phase = 'out'; }); }
+  if (st.uid && getCfg()) { ensureFb().then(() => { /* onAuth rétablit la session */ setTimeout(() => { if (phase === 'checking' && !user) { phase = 'out'; rerender(); } }, 8000); }).catch(() => { phase = 'out'; }); }
   else phase = 'out';
 })();
