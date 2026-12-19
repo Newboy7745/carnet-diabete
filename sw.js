@@ -1,4 +1,4 @@
-const V = 'carnet-diabete-v1';
+const V = 'carnet-diabete-v2';
 const FILES = ['./', './index.html', './app.js', './style.css', './manifest.webmanifest', './icon-192.png', './icon-512.png',
   './fonts/poppins-medium.woff2', './fonts/poppins-bold.woff2',
   ...['present','wave','sit','think','oops','thumbs','cheer','cool','love','ear','clap'].map((n) => './img/' + n + '.webp')];
